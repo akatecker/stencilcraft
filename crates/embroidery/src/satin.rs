@@ -84,7 +84,9 @@ pub fn satin_column(
     // closed band needs an even number, so that its last stitch lands on its first needle
     // position.
     let stitches = (line.length / settings.spacing_mm - 1e-9).ceil().max(1.0);
-    if stitches >= MAX_RUN_POINTS as f64 {
+    // The band has a position more than it has stitches, one more again when a closed band
+    // is made even, and six for its lock stitches.
+    if stitches + 8.0 > MAX_RUN_POINTS as f64 {
         return Err(PlanError::TooManyPoints);
     }
     let mut stitches = stitches as usize;
@@ -105,6 +107,8 @@ pub fn satin_column(
     }
     let mut across = None;
     let (mut left, mut right) = (Edge::default(), Edge::default());
+    // The band's first needle position, where a closed band ends.
+    let mut first: Option<Point> = None;
     for index in 0..=stitches {
         let along = index as f64 * step;
         // Where the line doubles back on itself there is no direction; the last one stands.
@@ -118,9 +122,17 @@ pub fn satin_column(
             (-half, &mut right)
         };
         let centre = line.point(along);
-        // On a straight line an edge gets a needle position every second stitch.
-        let reach_across = edge.next(centre + across * side, 2.0 * step * CROWDED);
-        band.push(centre + across * side * reach_across);
+        let position = match first {
+            // Back at the start the needle goes down where it first did, crowded or not.
+            Some(first) if closed && index == stitches => first,
+            _ => {
+                // On a straight line an edge gets a needle position every second stitch.
+                let reach_across = edge.next(centre + across * side, 2.0 * step * CROWDED);
+                centre + across * side * reach_across
+            }
+        };
+        first = first.or(Some(position));
+        band.push(position);
     }
     if band.len() < 2 {
         return Ok(None);
@@ -314,6 +326,12 @@ mod tests {
         for target in &ring {
             assert!(band.iter().any(|p| p.distance(*target) < 2.0), "{target:?}");
         }
+        // A shape smaller than its band, where every stitch crowds the one before, closes too.
+        let square = points(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+        let mut wide_apart = settings(2.5);
+        wide_apart.spacing_mm = 2.0;
+        let band = satin_column(&square, true, &wide_apart).unwrap().unwrap();
+        assert!(band.first().unwrap().distance(*band.last().unwrap()) < 1e-6);
     }
 
     #[test]

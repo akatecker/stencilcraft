@@ -174,10 +174,23 @@ impl EmbroiderySettings {
                 stencilcraft_doc::canvas::parse_hex_color(&entry.colour) == Some(colour)
             })
         });
-        let (stitch, spacing_mm, angle_deg) = match own {
-            Some(entry) => (entry.fill?, entry.spacing_mm, entry.angle_deg),
-            None => (self.fill?, self.fill_spacing_mm, None),
-        };
+        match own {
+            Some(entry) => self.entry_fill(entry),
+            None => self.fill_with(self.fill?, self.fill_spacing_mm, None),
+        }
+    }
+
+    /// The fill `entry` asks for; `None` when it leaves fills out.
+    fn entry_fill(&self, entry: &ColourFill) -> Option<fill::FillSettings> {
+        self.fill_with(entry.fill?, entry.spacing_mm, entry.angle_deg)
+    }
+
+    fn fill_with(
+        &self,
+        stitch: FillStitch,
+        spacing_mm: Option<f64>,
+        angle_deg: Option<f64>,
+    ) -> Option<fill::FillSettings> {
         Some(fill::FillSettings {
             stitch,
             spacing_mm: spacing_mm.unwrap_or_else(|| stitch.default_spacing_mm()),
@@ -200,7 +213,9 @@ impl EmbroiderySettings {
                     entry.colour
                 )));
             }
-            if let Some(fill) = self.fill_settings(Some(&entry.colour)) {
+            // Each entry by itself: looking every colour up in the list would take a long
+            // list a long time.
+            if let Some(fill) = self.entry_fill(entry) {
                 fill.validate().map_err(|error| {
                     EmbroideryError::Invalid(format!("fill for {}: {error}", entry.colour))
                 })?;
@@ -330,6 +345,33 @@ impl Report {
     }
 }
 
+impl Report {
+    /// The most operations [`Report::sewing_order`] names.
+    const ORDER_NAMES: usize = 8;
+
+    /// The operations in the order their colour blocks are sewn, numbered, for a place that
+    /// has no room to list the blocks. `None` when there is one block and no order to keep.
+    pub fn sewing_order(&self) -> Option<String> {
+        if self.blocks.len() < 2 {
+            return None;
+        }
+        let mut order = self
+            .blocks
+            .iter()
+            .take(Self::ORDER_NAMES)
+            .enumerate()
+            .map(|(index, block)| format!("{} {}", index + 1, block.operation))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if let Some(more) = self.blocks.len().checked_sub(Self::ORDER_NAMES)
+            && more > 0
+        {
+            order.push_str(&format!(", and {more} more"));
+        }
+        Some(order)
+    }
+}
+
 /// An exported file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Exported {
@@ -361,6 +403,17 @@ pub fn export(doc: &Document, settings: &EmbroiderySettings) -> Result<Exported,
     let mut too_small = 0usize;
     let mut too_wide = 0usize;
     let (mut satin_contours, mut running_contours) = (0usize, 0usize);
+    // Needle positions planned so far: a design too large for a file is refused as soon as
+    // it is, not after all of it has been laid out.
+    let mut planned = 0usize;
+    let mut within_file = |points: usize| {
+        planned = planned.saturating_add(points);
+        if planned > codec::MAX_STITCHES {
+            Err(codec::CodecError::TooManyStitches)
+        } else {
+            Ok(())
+        }
+    };
     for operation in doc.operations.iter().filter(|op| op.is_output()) {
         let colour = blocks.len();
         let mut sewn = false;
@@ -384,6 +437,7 @@ pub fn export(doc: &Document, settings: &EmbroiderySettings) -> Result<Exported,
                 match &fill_settings {
                     Some(fill_settings) => {
                         let runs = fill::fill(&closed, fill_settings)?;
+                        within_file(runs.iter().map(Vec::len).sum())?;
                         if runs.is_empty() {
                             fills_too_small += 1;
                         } else {
@@ -412,6 +466,7 @@ pub fn export(doc: &Document, settings: &EmbroiderySettings) -> Result<Exported,
                 };
                 match (points, satin_width) {
                     (Some(points), width) => {
+                        within_file(points.len())?;
                         design.runs.push(codec::Run { colour, points });
                         sewn = true;
                         if width.is_some() {
@@ -687,6 +742,10 @@ mod tests {
             .map(|b| b.operation.as_str())
             .collect();
         assert_eq!(names, ["pass 1", "pass 2", "pass 3"]);
+        // The same order in words, for a status line.
+        let order = exported.report.sewing_order().unwrap();
+        let place = |name: &str| order.find(name).unwrap();
+        assert!(place("pass 1") < place("pass 2") && place("pass 2") < place("pass 3"));
         // The blocks are sewn left to right, as the operations are ordered.
         let runs = decode(&exported.bytes).sewn_runs();
         assert_eq!(runs.len(), 3);
@@ -713,6 +772,8 @@ mod tests {
         assert_eq!(colour_changes(&exported.bytes), 0);
         assert_eq!(decode(&exported.bytes).sewn_runs().len(), 2);
         assert_eq!(exported.report.blocks.len(), 1);
+        // One block has no order to keep.
+        assert_eq!(exported.report.sewing_order(), None);
     }
 
     #[test]

@@ -173,11 +173,8 @@ impl RunRequest {
                     req.embroidery.stitch_length_mm = v.trim().parse().map_err(|_| {
                         PipelineError::User(format!("--stitch-length {v}: expected mm"))
                     })?;
-                    // Checked here, not at export time, so a bad value is named with its
-                    // flag even when the export is not embroidery.
-                    req.embroidery
-                        .validate()
-                        .map_err(|e| PipelineError::User(format!("--stitch-length {v}: {e}")))?;
+                    let length = req.embroidery.stitch_length_mm;
+                    check_alone("--stitch-length", v, |s| s.stitch_length_mm = length)?;
                 }
                 "--hoop" => {
                     let v = value()?;
@@ -193,18 +190,16 @@ impl RunRequest {
                     req.embroidery.line_width_mm = Some(v.trim().parse().map_err(|_| {
                         PipelineError::User(format!("--line-width {v}: expected mm"))
                     })?);
-                    req.embroidery
-                        .validate()
-                        .map_err(|e| PipelineError::User(format!("--line-width {v}: {e}")))?;
+                    let width = req.embroidery.line_width_mm;
+                    check_alone("--line-width", v, |s| s.line_width_mm = width)?;
                 }
                 "--satin-spacing" => {
                     let v = value()?;
                     req.embroidery.satin_spacing_mm = v.trim().parse().map_err(|_| {
                         PipelineError::User(format!("--satin-spacing {v}: expected mm"))
                     })?;
-                    req.embroidery
-                        .validate()
-                        .map_err(|e| PipelineError::User(format!("--satin-spacing {v}: {e}")))?;
+                    let spacing = req.embroidery.satin_spacing_mm;
+                    check_alone("--satin-spacing", v, |s| s.satin_spacing_mm = spacing)?;
                 }
                 "--fill" => {
                     let v = value()?;
@@ -238,9 +233,8 @@ impl RunRequest {
                     req.embroidery.fill_angle_deg = v.trim().parse().map_err(|_| {
                         PipelineError::User(format!("--fill-angle {v}: expected degrees"))
                     })?;
-                    req.embroidery
-                        .validate()
-                        .map_err(|e| PipelineError::User(format!("--fill-angle {v}: {e}")))?;
+                    let angle = req.embroidery.fill_angle_deg;
+                    check_alone("--fill-angle", v, |s| s.fill_angle_deg = angle)?;
                 }
                 "--no-lock-stitches" => {
                     req.embroidery.lock_stitches = false;
@@ -320,6 +314,21 @@ impl RunRequest {
         })?;
         Ok(req)
     }
+}
+
+/// Checks one embroidery setting by itself, so a bad value is named with its flag even when
+/// the export is not embroidery, and whatever flags came before it. Settings that depend on
+/// each other are checked together once all are read.
+fn check_alone(
+    flag: &str,
+    value: &str,
+    set: impl FnOnce(&mut stencilcraft_embroidery::EmbroiderySettings),
+) -> Result<(), PipelineError> {
+    let mut alone = stencilcraft_embroidery::EmbroiderySettings::default();
+    set(&mut alone);
+    alone
+        .validate()
+        .map_err(|e| PipelineError::User(format!("{flag} {value}: {e}")))
 }
 
 /// `COLOUR=STITCH[,SPACING[,ANGLE]]`: the fill stitch for operations of one colour.
@@ -547,6 +556,30 @@ mod tests {
         assert!(!ok.embroidery.lock_stitches);
         let plain = RunRequest::parse(&args(&["--in", "a", "--export", "b.pes"])).unwrap();
         assert_eq!(plain.embroidery, EmbroiderySettings::default());
+        // A spacing no fill could have does not matter when fills are left out, wherever
+        // among the flags that is said.
+        for flags in [
+            [
+                "--fill-spacing",
+                "20",
+                "--stitch-length",
+                "3",
+                "--fill",
+                "none",
+            ],
+            [
+                "--fill",
+                "none",
+                "--stitch-length",
+                "3",
+                "--fill-spacing",
+                "20",
+            ],
+        ] {
+            let mut argv = args(&["--in", "a", "--export", "b.pes"]);
+            argv.extend(flags.iter().map(|s| s.to_string()));
+            assert!(RunRequest::parse(&argv).is_ok(), "{flags:?}");
+        }
         for flags in [
             vec!["--stitch-length", "long"],
             vec!["--stitch-length", "0"],

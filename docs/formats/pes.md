@@ -44,15 +44,18 @@ marked below.
     at most 10 mm wide (our own cautious limit); a wider line is sewn 10 mm wide and the
     report says so.
   - Any other shape is sewn as **running stitch**: a single line of stitches.
-- Running stitches are spaced evenly by arc length and are never longer than the stitch length
+- Running stitches are spaced evenly by arc length, no further apart than the stitch length
   (default 2.5 mm, 0.5 to 12 mm). Corners sharper than 20° stay needle positions. Details
-  shorter than 0.3 mm are merged into their neighbours, and a contour shorter than that is
-  left out and counted in the report.
+  shorter than 0.3 mm are merged into their neighbours, so that no stitch is that short; the
+  stitch beside such a detail can then be up to 0.3 mm longer than the stitch length. A
+  contour shorter than 0.3 mm is left out and counted in the report.
 - With lock stitches on (the default), each contour starts and ends with a short back step
   so the thread does not pull out. On a satin band the step lies on the line, where the
   band covers it.
 - Between two contours of the same block the needle travels without sewing, after a trim
-  (default) or as a plain jump.
+  (default) or as a plain jump. Where one contour ends on the needle position the next one
+  starts on (the file's grid is 0.1 mm), there is nothing to travel and the needle sews on
+  without a trim.
 
 ## Fills
 
@@ -67,7 +70,7 @@ taken from another program.
 | --- | --- | --- | --- |
 | Tatami | `tatami` | Close rows of stitches of the stitch length. The needle positions are shifted from row to row (by 0, ½, ¼, ¾ of a stitch, repeating), so they form no lines across the rows. | between rows: 0.4 mm (0.2 to 10) |
 | Split satin | `split-satin` | Close rows that each run from edge to edge, as in a satin band. A row longer than 7 mm is divided into equal stitches; in every second row the dividing positions are shifted by half a stitch. | between rows: 0.4 mm (0.2 to 10) |
-| Cross stitch | `cross` | A grid of crosses, counted from the document's origin so that shapes next to each other share it. Every grid square whose centre is inside the shape gets both diagonals. | size of one cross: 2 mm (1 to 8) |
+| Cross stitch | `cross` | A grid of crosses, counted from the document's origin so that shapes next to each other share it. Every grid square whose centre is inside the shape gets both diagonals, however narrow the shape is there. | size of one cross: 2 mm (1 to 8) |
 | Open rows | `open` | Rows of running stitch set apart, so the fabric shows between them. | between rows: 2 mm (0.2 to 10) |
 
 The rows lie level by default; the fill angle turns them (and the cross grid) by up to 360°
@@ -78,12 +81,16 @@ How the needle moves:
 - Rows that lie under each other without a split are sewn as one section, there and back,
   with a short step along the edge from one row to the next. Where the shape forks, has a
   hole or two arms meet, a new section starts; the section whose corner is nearest is sewn
-  next. The needle travels between sections that do not touch (trim or jump), so a shape
-  with a hole or with arms costs a few trims.
+  next. The needle sews on into it only where the shape itself carries on: from the row it
+  stopped on to the next row, between stretches that lie over each other. Everywhere else it
+  travels (trim or jump), also over a gap narrower than a row spacing between two parts, so
+  a shape with a hole or with arms costs a few trims. A stretch of a row shorter than 0.3 mm
+  is left out.
 - A row of crosses is sewn as a zigzag of diagonals to its end, one stitch up the side of
   its last square, and the other diagonals back. That upright stitch at the end of each row
   is visible. The next row starts where the last one ended when it begins within three
-  crosses; the needle then moves along the grid line, a square at a time.
+  crosses and crosses lie all along the way; the needle then moves along the grid line, a
+  square at a time.
 - With lock stitches on, every section starts and ends with one.
 
 ### Which stitch an operation gets

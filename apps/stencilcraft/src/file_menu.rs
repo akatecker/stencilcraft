@@ -149,11 +149,16 @@ impl StencilApp {
                 .map(|()| exported.report)
                 .map_err(|e| e.to_string())
         }) {
-            // The status line is where the user learns what the file does not carry.
+            // The status line is where the user learns what the file does not carry, and in
+            // which order to thread the machine.
             Ok(report) => format!(
-                "exported PES to {}: {}; {}",
+                "exported PES to {}: {}{}; {}",
                 path.display(),
                 report.summary(),
+                report
+                    .sewing_order()
+                    .map(|order| format!("; sewing order: {order}"))
+                    .unwrap_or_default(),
                 report.warnings.join("; ")
             ),
             Err(e) => format!("PES export failed: {e}"),

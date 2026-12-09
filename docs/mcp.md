@@ -65,8 +65,8 @@ default 2.5), `line_width` (mm, the line width of shapes that carry none), `sati
 (mm along the line between satin stitches, 0.2–5, default 0.4), `hoop` (`[width,
 height]` in mm, default `[100, 100]`; a design that does not fit is refused and no file is
 written), `lock_stitches` (default true), `travel` (`trim` or `jump` between contours) and
-`label` (the design name, default the file name). Fills, underlay and thread colours are
-not written:
+`label` (the design name, default the file name). Underlay and thread colours are not
+written:
 the result lists the colour `blocks` in sewing order and says what was left out in
 `warnings` (see [`formats/pes.md`](formats/pes.md)). For example, `command_execute` accepts
 `{"command":"shape.add-rect","params":{"x":0,"y":0,"width":5,"height":5}}`;

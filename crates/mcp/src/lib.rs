@@ -1553,7 +1553,7 @@ fn mcp_tools() -> Vec<serde_json::Value> {
         ),
         (
             "export_pes",
-            "Export the current document as a Brother PES embroidery file: every shape of every visible operation, one colour block per operation in document order. A shape that has a fill (shapes_set_production fill_color) is filled first, then every contour is sewn as a satin band where the shape's line width (shapes_set_line_width) is 1 mm or more and as running stitch otherwise. Underlay and thread colours are not written; the result lists the colour blocks and says what was left out. Optional: fill (how shapes with a fill are filled: \"tatami\" close rows of staggered stitches, the default; \"split-satin\" close rows from edge to edge, divided where longer than 7 mm; \"cross\" a grid of crosses; \"open\" rows set apart; \"none\" leaves fills out), fill_spacing (mm between rows, 0.2-10, default 0.4, open 2; for cross the size of one cross, 1-8, default 2), fill_angle (degrees of the rows to the horizontal, default 0), fills (a list of {colour, fill, spacing?, angle?}: the fill of every operation whose colour is `colour`, #rrggbb, in place of `fill`; this is how different operations get different fill stitches), stitch_length (mm, 0.5-12, default 2.5), hoop ([width, height] in mm, default [100, 100]; a design that does not fit is refused), line_width (mm, 0-100: the line width of shapes that carry none; a shape whose line is 1 mm or wider is sewn as a satin band of that width, up to 10 mm, any other as running stitch), satin_spacing (mm along the line between satin stitches, 0.2-5, default 0.4), lock_stitches (boolean, default true), travel (\"trim\" or \"jump\" between contours, default trim), label (design name, up to 8 characters; default: the file name).",
+            "Export the current document as a Brother PES embroidery file: every shape of every visible operation, one colour block per operation in document order. A shape that has a fill (shapes_set_production fill_color) is filled first, then every contour is sewn as a satin band where the shape's line width (shapes_set_stroke_width) is 1 mm or more and as running stitch otherwise. Underlay and thread colours are not written; the result lists the colour blocks and says what was left out. Optional: fill (how shapes with a fill are filled: \"tatami\" close rows of staggered stitches, the default; \"split-satin\" close rows from edge to edge, divided where longer than 7 mm; \"cross\" a grid of crosses; \"open\" rows set apart; \"none\" leaves fills out), fill_spacing (mm between rows, 0.2-10, default 0.4, open 2; for cross the size of one cross, 1-8, default 2), fill_angle (degrees of the rows to the horizontal, default 0), fills (a list of {colour, fill, spacing?, angle?}: the fill of every operation whose colour is `colour`, #rrggbb, in place of `fill`; this is how different operations get different fill stitches), stitch_length (mm, 0.5-12, default 2.5), hoop ([width, height] in mm, default [100, 100]; a design that does not fit is refused), line_width (mm, 0-100: the line width of shapes that carry none; a shape whose line is 1 mm or wider is sewn as a satin band of that width, up to 10 mm, any other as running stitch), satin_spacing (mm along the line between satin stitches, 0.2-5, default 0.4), lock_stitches (boolean, default true), travel (\"trim\" or \"jump\" between contours, default trim), label (design name, up to 8 characters; default: the file name).",
             json!({
                 "path": path,
                 "stitch_length": number,
@@ -1868,13 +1868,13 @@ fn embroidery_settings(
     match params.get("hoop") {
         None | Some(serde_json::Value::Null) => {}
         Some(value) => {
-            let sides: Vec<f64> = value
-                .as_array()
-                .map(|sides| sides.iter().filter_map(serde_json::Value::as_f64).collect())
-                .unwrap_or_default();
-            let (Some(width_mm), Some(height_mm), 2) =
-                (sides.first().copied(), sides.get(1).copied(), sides.len())
-            else {
+            // Exactly two numbers: an entry that is not one makes the list wrong, it is not
+            // skipped.
+            let sides = match value.as_array().map(Vec::as_slice) {
+                Some([width, height]) => width.as_f64().zip(height.as_f64()),
+                _ => None,
+            };
+            let Some((width_mm, height_mm)) = sides else {
                 return Err(ProtocolError::Bad(
                     "export.pes: `hoop` must be [width, height] in mm".to_string(),
                 ));
@@ -2749,6 +2749,7 @@ mod tests {
             format!(r#"{{"path":"{refused}","line_width":-1}}"#),
             format!(r#"{{"path":"{refused}","hoop":[20,20]}}"#),
             format!(r#"{{"path":"{refused}","hoop":[100]}}"#),
+            format!(r#"{{"path":"{refused}","hoop":[100,"50",80]}}"#),
             format!(r#"{{"path":"{refused}","stitch_length":0}}"#),
             format!(r#"{{"path":"{refused}","travel":"fly"}}"#),
         ] {

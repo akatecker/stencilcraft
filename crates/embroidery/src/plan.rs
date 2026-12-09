@@ -95,7 +95,7 @@ impl RunSettings {
 }
 
 /// The needle positions for sewing `points` as one run; a `closed` contour ends where it
-/// starts. `None` when the contour is too small to sew (a single point).
+/// starts. `None` when the contour is too small to sew: shorter than the shortest stitch.
 pub fn running_stitch(
     points: &[Point],
     closed: bool,
@@ -103,7 +103,14 @@ pub fn running_stitch(
 ) -> Result<Option<Vec<Point>>, PlanError> {
     settings.validate()?;
     let contour = clean(points, closed)?;
-    if contour.len() < 2 {
+    let length: f64 = contour
+        .windows(2)
+        .map(|pair| match pair {
+            [from, to] => from.distance(*to),
+            _ => 0.0,
+        })
+        .sum();
+    if contour.len() < 2 || length < SHORTEST_STITCH_MM {
         return Ok(None);
     }
     let mut run = divide(&contour, settings.stitch_length_mm)?;
@@ -474,6 +481,13 @@ mod tests {
             running_stitch(&points(&[(1.0, 1.0), (1.01, 1.0)]), false, &settings),
             Ok(None)
         );
+        // Shorter than the shortest stitch, with or without lock stitches on top of it.
+        for settings in [settings, plain()] {
+            assert_eq!(
+                running_stitch(&points(&[(1.0, 1.0), (1.2, 1.0)]), false, &settings),
+                Ok(None)
+            );
+        }
         assert_eq!(
             running_stitch(&points(&[(0.0, 0.0), (f64::NAN, 1.0)]), false, &settings),
             Err(PlanError::NotFinite)

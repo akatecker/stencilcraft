@@ -178,7 +178,13 @@ pub fn fill(
             polygons.push(contour.iter().map(|point| level * *point).collect());
         }
     }
-    let rows = Rows::scan(&polygons, settings.spacing_mm)?;
+    // A cross is sewn wherever a square's centre is inside, however narrow the shape is
+    // there; the other fills sew along the rows and leave out a stretch too short to sew.
+    let shortest = match settings.stitch {
+        FillStitch::Cross => 0.0,
+        _ => SHORTEST_ROW_MM,
+    };
+    let rows = Rows::scan(&polygons, settings.spacing_mm, shortest)?;
     let runs = match settings.stitch {
         FillStitch::Cross => cross_runs(&rows)?,
         stitch => row_runs(&rows, stitch, settings.stitch_length_mm)?,
@@ -212,7 +218,8 @@ struct Rows {
 }
 
 impl Rows {
-    fn scan(polygons: &[Vec<Point>], spacing: f64) -> Result<Rows, PlanError> {
+    /// The rows across `polygons`, without the spans shorter than `shortest`.
+    fn scan(polygons: &[Vec<Point>], spacing: f64, shortest: f64) -> Result<Rows, PlanError> {
         let empty = Rows {
             first: 0,
             spacing,
@@ -269,7 +276,7 @@ impl Rows {
                 cuts.as_chunks::<2>()
                     .0
                     .iter()
-                    .filter(|[from, to]| to - from >= SHORTEST_ROW_MM)
+                    .filter(|[from, to]| to > from && to - from >= shortest)
                     .map(|[from, to]| (*from, *to))
                     .collect()
             })
@@ -363,16 +370,22 @@ fn sections(rows: &Rows) -> Vec<Section> {
     let mut spans_above: &[Span] = &[];
     for (row, spans) in rows.spans.iter().enumerate() {
         let mut here = Vec::with_capacity(spans.len());
-        for span in spans {
-            let mut over = spans_above
-                .iter()
-                .enumerate()
-                .filter(|(_, other)| overlap(other, span));
-            let continued = match (over.next(), over.next()) {
-                (Some((index, other)), None)
-                    if spans.iter().filter(|s| overlap(other, s)).count() == 1 =>
+        for (at, span) in spans.iter().enumerate() {
+            // The spans of a row lie left to right and apart, so the ones over `span` are
+            // neighbours: the first that ends right of where it starts, and those after it.
+            let first = spans_above.partition_point(|other| other.1 <= span.0);
+            let over = |index: usize| spans_above.get(index).filter(|other| overlap(other, span));
+            let continued = match (over(first), over(first + 1)) {
+                // For the same reason the span above lies over nothing else when it is clear
+                // of the spans next to this one.
+                (Some(other), None)
+                    if [at.checked_sub(1), at.checked_add(1)]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|beside| spans.get(beside))
+                        .all(|beside| !overlap(other, beside)) =>
                 {
-                    above.get(index).copied()
+                    above.get(first).copied()
                 }
                 _ => None,
             };
@@ -405,7 +418,13 @@ fn row_runs(
     let sorted = waiting.len() <= MAX_SORTED_SECTIONS;
     let mut runs: Vec<Vec<Point>> = Vec::new();
     let mut at: Option<Point> = None;
+    // The row and the span the needle stopped on.
+    let mut ended: Option<(usize, Span)> = None;
     let mut total = 0usize;
+    let step = match stitch {
+        FillStitch::SplitSatin => SPLIT_LENGTH_MM,
+        _ => stitch_length,
+    };
     for turn in 0..waiting.len() {
         let pick = if sorted {
             waiting
@@ -429,16 +448,33 @@ fn row_runs(
         let Some(section) = waiting.get_mut(index).and_then(Option::take) else {
             break;
         };
+        let budget = MAX_RUN_POINTS.saturating_sub(total);
         let points = match stitch {
-            FillStitch::SplitSatin => sew_split_satin(rows, &section, entry),
-            _ => sew_rows(rows, &section, entry, stitch_length)?,
+            FillStitch::SplitSatin => sew_split_satin(rows, &section, entry, budget)?,
+            _ => sew_rows(rows, &section, entry, stitch_length, budget)?,
         };
         total += points.len();
         if total > MAX_RUN_POINTS {
             return Err(PlanError::TooManyPoints);
         }
+        // The needle sews on into this section only where the shape itself carries on: from
+        // the row it stopped on to the next one, between spans that lie over each other.
+        // Anything else is a way across open fabric, which is travelled, not sewn.
+        let carries_on = match (ended, section.row(entry, 0)) {
+            (Some((row, span)), Some((next, start))) => {
+                away <= JOIN_ROWS * rows.spacing
+                    && row.abs_diff(next) == 1
+                    && overlap(&span, &start)
+            }
+            _ => false,
+        };
         match runs.last_mut() {
-            Some(run) if at.is_some() && away <= JOIN_ROWS * rows.spacing => {
+            Some(run) if carries_on => {
+                let mut points = points.into_iter();
+                // The way there runs along the edge; a long one is divided.
+                if let Some(first) = points.next() {
+                    push_line(run, first, step);
+                }
                 for point in points {
                     push(run, point);
                 }
@@ -446,6 +482,7 @@ fn row_runs(
             _ => runs.push(points),
         }
         at = runs.last().and_then(|run| run.last()).copied();
+        ended = section.row(entry, section.spans.len().saturating_sub(1));
     }
     Ok(runs)
 }
@@ -465,12 +502,13 @@ fn nearest(rows: &Rows, section: &Section, at: Option<Point>) -> Option<(Entry, 
 /// A section as rows of stitches no longer than `stitch_length`, sewn there and back. The
 /// needle positions inside a row sit on a grid counted from the document's origin and shifted
 /// from row to row ([`STAGGER`]), so they line up neither with the rows next to them nor
-/// differently in the section next door.
+/// differently in the section next door. More than `budget` positions are refused.
 fn sew_rows(
     rows: &Rows,
     section: &Section,
     entry: Entry,
     stitch_length: f64,
+    budget: usize,
 ) -> Result<Vec<Point>, PlanError> {
     let short_end = (SHORT_END.0 * stitch_length).min(SHORT_END.1);
     let mut out: Vec<Point> = Vec::new();
@@ -479,7 +517,20 @@ fn sew_rows(
             continue;
         };
         let y = rows.y(row);
-        if (right - left) / stitch_length > MAX_RUN_POINTS as f64 {
+        let forward = entry.from_left == step.is_multiple_of(2);
+        let (from, to) = if forward {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        // Checked before the row is laid out, so a shape too large to sew costs no memory.
+        if !fits(
+            &out,
+            Point::new(from, y),
+            right - left,
+            stitch_length,
+            budget,
+        ) {
             return Err(PlanError::TooManyPoints);
         }
         let shift = STAGGER
@@ -487,22 +538,18 @@ fn sew_rows(
             .copied()
             .unwrap_or(0.0)
             * stitch_length;
-        let mut inner: Vec<f64> = Vec::new();
-        let mut x = shift + ((left - shift) / stitch_length).ceil() * stitch_length;
-        while x < right {
-            if x > left {
-                inner.push(x);
-            }
-            x += stitch_length;
-        }
+        let first = shift + ((left - shift) / stitch_length).ceil() * stitch_length;
+        // Counted, not added up: far from the origin a step can be too small to move a
+        // coordinate, and a loop that waits for it to pass the row's end would never end.
+        let positions = ((right - first) / stitch_length).ceil().max(0.0) as usize;
+        let mut inner: Vec<f64> = (0..positions)
+            .map(|index| first + index as f64 * stitch_length)
+            .filter(|x| *x > left && *x < right)
+            .collect();
         settle(left, right, &mut inner, stitch_length, short_end);
-        let forward = entry.from_left == step.is_multiple_of(2);
-        let (from, to) = if forward {
-            (left, right)
-        } else {
+        if !forward {
             inner.reverse();
-            (right, left)
-        };
+        }
         // The step from the row before runs along the edge; a long one is divided.
         push_line(&mut out, Point::new(from, y), stitch_length);
         for x in inner {
@@ -548,7 +595,13 @@ fn settle(left: f64, right: f64, inner: &mut Vec<f64>, stitch_length: f64, short
 /// A section as satin: the needle goes from one edge to the other and one row on with every
 /// crossing. A crossing longer than [`SPLIT_LENGTH_MM`] is divided into equal stitches; in
 /// every second row the dividing positions are shifted by half a stitch, so they form no line.
-fn sew_split_satin(rows: &Rows, section: &Section, entry: Entry) -> Vec<Point> {
+/// More than `budget` positions are refused.
+fn sew_split_satin(
+    rows: &Rows,
+    section: &Section,
+    entry: Entry,
+    budget: usize,
+) -> Result<Vec<Point>, PlanError> {
     let mut out: Vec<Point> = Vec::new();
     let count = section.spans.len();
     for step in 0..count {
@@ -563,13 +616,25 @@ fn sew_split_satin(rows: &Rows, section: &Section, entry: Entry) -> Vec<Point> {
         } else {
             (right, left)
         };
+        let along = if count == 1 { right - left } else { 0.0 };
+        if !fits(&out, Point::new(near, y), along, SPLIT_LENGTH_MM, budget) {
+            return Err(PlanError::TooManyPoints);
+        }
         push_split(&mut out, Point::new(near, y), shifted);
         // A single row has no row to cross to: it is sewn from end to end.
         if count == 1 {
             push_split(&mut out, Point::new(far, y), shifted);
         }
     }
-    out
+    Ok(out)
+}
+
+/// Whether `out` stays within `budget` positions when the needle sews on to `to` and then
+/// `along` millimetres further, in stitches of `length`.
+fn fits(out: &[Point], to: Point, along: f64, length: f64, budget: usize) -> bool {
+    let way = out.last().map_or(0.0, |from| from.distance(to));
+    // A few more than the stitches: both ends, and the positions a shifted row adds.
+    out.len() as f64 + (way + along) / length + 4.0 <= budget as f64
 }
 
 /// Adds the stitch to `to`, divided into equal parts no longer than [`SPLIT_LENGTH_MM`].
@@ -617,7 +682,9 @@ fn cross_runs(rows: &Rows) -> Result<Vec<Vec<Point>>, PlanError> {
         }
         stretches.push(row);
     }
-    if squares * 2.0 > MAX_RUN_POINTS as f64 {
+    // Two positions for every cross, and two more where a row of crosses turns round.
+    let turns: usize = stretches.iter().map(Vec::len).sum();
+    if (squares + turns as f64) * 2.0 > MAX_RUN_POINTS as f64 {
         return Err(PlanError::TooManyPoints);
     }
     let grid = Rows {
@@ -632,6 +699,8 @@ fn cross_runs(rows: &Rows) -> Result<Vec<Vec<Point>>, PlanError> {
         from_left: true,
     };
     let mut runs: Vec<Vec<Point>> = Vec::new();
+    // The row of crosses sewn last.
+    let mut ended: Option<Span> = None;
     for turn in 0..waiting.len() {
         let at = runs.last().and_then(|run| run.last()).copied();
         // The section whose first square is nearest; the first found to begin with.
@@ -663,10 +732,16 @@ fn cross_runs(rows: &Rows) -> Result<Vec<Vec<Point>>, PlanError> {
                 Point::new(left + node as f64 * size, if upper { top } else { bottom })
             };
             let start = corner(0, true);
+            // The way to this row is sewn where crosses lie along it: those of the row sewn
+            // last or of this one, which then reach each other.
             let joined = runs
                 .last()
                 .and_then(|run| run.last())
-                .is_some_and(|at| reaches(*at, start, size));
+                .is_some_and(|at| reaches(*at, start, size))
+                && ended.is_some_and(|(from, to)| {
+                    left <= to + COINCIDENT_MM && from <= right + COINCIDENT_MM
+                });
+            ended = Some((left, right));
             if !joined {
                 runs.push(Vec::new());
             }
@@ -1064,5 +1139,72 @@ mod tests {
             fill(&[rect(0.0, 0.0, 10.0, 100_000.0)], &tatami),
             Err(PlanError::TooManyPoints)
         );
+    }
+
+    #[test]
+    fn a_cross_is_sewn_wherever_a_centre_is_inside_however_narrow_the_shape() {
+        // 0.2 mm wide, across the centre of the square from 0 to 2 mm.
+        let sliver = rect(0.9, 0.0, 0.2, 2.0);
+        let crosses = fill(std::slice::from_ref(&sliver), &settings(FillStitch::Cross)).unwrap();
+        assert!(needle_positions(&crosses) >= 4, "{crosses:?}");
+        // A row of stitches along it would be too short to sew.
+        let rows = fill(&[sliver], &settings(FillStitch::Tatami)).unwrap();
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[test]
+    fn the_needle_sews_on_where_the_shape_carries_on_and_not_across_a_gap() {
+        // Two parts half a millimetre apart: nearer than a row is to the next.
+        let parts = [rect(0.0, 0.0, 4.0, 6.0), rect(4.5, 0.0, 4.0, 6.0)];
+        for stitch in [FillStitch::Tatami, FillStitch::SplitSatin, FillStitch::Open] {
+            let runs = fill(&parts, &settings(stitch)).unwrap();
+            assert!(runs.len() >= 2, "{stitch:?}");
+            for (from, to) in stitches(&runs) {
+                let (left, right) = (from.x.min(to.x), from.x.max(to.x));
+                assert!(
+                    !(left < 4.2 && right > 4.3),
+                    "{stitch:?}: {from:?} to {to:?}"
+                );
+            }
+        }
+        // A bar with two legs under it: the needle goes from the bar into a leg without
+        // leaving the fabric, so the three sections make fewer than three runs.
+        let bar_and_legs = vec![
+            Point::new(0.0, 0.0),
+            Point::new(30.0, 0.0),
+            Point::new(30.0, 20.0),
+            Point::new(20.0, 20.0),
+            Point::new(20.0, 4.0),
+            Point::new(10.0, 4.0),
+            Point::new(10.0, 20.0),
+            Point::new(0.0, 20.0),
+        ];
+        let runs = fill(&[bar_and_legs], &settings(FillStitch::Tatami)).unwrap();
+        assert!(runs.len() < 3, "{}", runs.len());
+        assert!(longest(&runs) <= 2.5 + 1e-6);
+    }
+
+    #[test]
+    fn shapes_far_too_large_or_far_from_the_origin_come_back_at_once() {
+        let mut dense = settings(FillStitch::Tatami);
+        dense.spacing_mm = 0.2;
+        dense.stitch_length_mm = 0.5;
+        // Twenty million stitches: refused before they are laid out.
+        assert_eq!(
+            fill(&[rect(0.0, 0.0, 2_000.0, 1_000.0)], &dense),
+            Err(PlanError::TooManyPoints)
+        );
+        // Rows a thousand kilometres long.
+        assert_eq!(
+            fill(
+                &[rect(0.0, 0.0, 1e9, 10.0)],
+                &settings(FillStitch::SplitSatin)
+            ),
+            Err(PlanError::TooManyPoints)
+        );
+        // So far out that half a millimetre no longer moves a coordinate.
+        let far = 2f64.powi(53);
+        let runs = fill(&[rect(far, 0.0, 4.0, 2.0)], &dense).unwrap();
+        assert!(needle_positions(&runs) < 1_000);
     }
 }
