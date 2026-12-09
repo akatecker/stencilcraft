@@ -6262,6 +6262,7 @@ dependencies = [
  "serde_json",
  "stencilcraft-doc",
  "stencilcraft-dxf",
+ "stencilcraft-embroidery",
  "stencilcraft-engine",
  "stencilcraft-gcode",
  "stencilcraft-generate",
@@ -6291,6 +6292,7 @@ dependencies = [
  "serde_json",
  "stencilcraft-doc",
  "stencilcraft-dxf",
+ "stencilcraft-embroidery",
  "stencilcraft-engine",
  "stencilcraft-gcode",
  "stencilcraft-geom",
@@ -6325,6 +6327,16 @@ name = "stencilcraft-dxf"
 version = "0.1.0"
 dependencies = [
  "craft-dxf",
+ "kurbo",
+ "stencilcraft-doc",
+ "stencilcraft-geom",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "stencilcraft-embroidery"
+version = "0.1.0"
+dependencies = [
  "kurbo",
  "stencilcraft-doc",
  "stencilcraft-geom",
@@ -6464,6 +6476,7 @@ dependencies = [
  "serde_json",
  "stencilcraft-doc",
  "stencilcraft-dxf",
+ "stencilcraft-embroidery",
  "stencilcraft-engine",
  "stencilcraft-gcode",
  "stencilcraft-geom",
